@@ -1,0 +1,2 @@
+apache-airflow-providers-trino==5.8.0
+pandas==2.1.4
