@@ -23,11 +23,13 @@ services:
     environment:
       POSTGRES_USER: spacex
       POSTGRES_PASSWORD: spacex
-      POSTGRES_DB: spacex
+      POSTGRES_DB: spacex           # RAW-база
     ports:
       - "5434:5432"
     volumes:
       - spacex-db-data:/var/lib/postgresql/data
+      # init-скрипты для создания spacex_dwh
+      - ./spacex-init:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U spacex -d spacex"]
       interval: 5s
@@ -41,7 +43,7 @@ services:
     ports:
       - "8081:8080"
     volumes:
-      - ../docker-compose/trino/catalog:/etc/trino/catalog
+      - ./trino/catalog:/etc/trino/catalog
     depends_on:
       airflow-metadata:
         condition: service_healthy
@@ -68,8 +70,8 @@ services:
     user: "${AIRFLOW_UID:-50000}:0"
     volumes:
       - ../dags:/opt/airflow/dags
-      - ../logs:/opt/airflow/logs
-      - ../plugins:/opt/airflow/plugins
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
     restart: "no"
 
   airflow-webserver:
@@ -96,8 +98,8 @@ services:
     user: "${AIRFLOW_UID:-50000}:0"
     volumes:
       - ../dags:/opt/airflow/dags
-      - ../logs:/opt/airflow/logs
-      - ../plugins:/opt/airflow/plugins
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
     restart: unless-stopped
 
   airflow-scheduler:
@@ -122,8 +124,8 @@ services:
     user: "${AIRFLOW_UID:-50000}:0"
     volumes:
       - ../dags:/opt/airflow/dags
-      - ../logs:/opt/airflow/logs
-      - ../plugins:/opt/airflow/plugins
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
     restart: unless-stopped
 
 volumes:
