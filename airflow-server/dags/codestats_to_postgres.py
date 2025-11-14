@@ -12,9 +12,6 @@ from psycopg2.extras import Json
 API_BASE_URL = "https://api.spacexdata.com/v4"
 LATEST_LAUNCH_ENDPOINT = "launches/latest"
 
-# Пишем сырые данные в БД spacex (RAW-слой)
-# В env должен быть коннект:
-# AIRFLOW_CONN_SPACEX_RAW=postgresql+psycopg2://spacex:spacex@spacex-postgres:5432/spacex
 POSTGRES_CONN_ID = "spacex_raw"
 
 TARGET_TABLE = "spacex_launch_snapshots"
@@ -39,10 +36,6 @@ def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
 
 @task
 def fetch_latest_launch() -> Dict[str, Any]:
-    """
-    Таск ходит в публичный API SpaceX и возвращает JSON
-    по последнему запуску.
-    """
     response = requests.get(
         f"{API_BASE_URL}/{LATEST_LAUNCH_ENDPOINT}",
         headers=_build_headers(),
@@ -54,13 +47,8 @@ def fetch_latest_launch() -> Dict[str, Any]:
 
 @task
 def load_launch_into_postgres(launch: Dict[str, Any]) -> None:
-    """
-    Таск создаёт таблицу spacex_launch_snapshots (если её нет)
-    и делает UPSERT по launch_id в RAW-базу (spacex_raw).
-    """
     hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
 
-    # Создаём таблицу под сырые снапшоты запусков
     hook.run(
         f"""
         CREATE TABLE IF NOT EXISTS {TARGET_TABLE} (
@@ -78,7 +66,6 @@ def load_launch_into_postgres(launch: Dict[str, Any]) -> None:
     launch_date = _parse_datetime(launch.get("date_utc"))
     fetched_at = datetime.now(timezone.utc)
 
-    # UPSERT по launch_id
     hook.run(
         f"""
         INSERT INTO {TARGET_TABLE} (launch_id, name, date_utc, payload, fetched_at)
@@ -107,7 +94,7 @@ default_args = {
 with DAG(
         dag_id="spacex_launch_to_postgres",
         description="Load the latest SpaceX launch metadata into RAW PostgreSQL (spacex) every minute",
-        schedule_interval="* * * * *",  # каждую минуту
+        schedule_interval="* * * * *",
         start_date=datetime(2024, 1, 1),
         catchup=False,
         default_args=default_args,

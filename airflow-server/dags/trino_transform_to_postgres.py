@@ -1,5 +1,6 @@
 from __future__ import annotations
 from datetime import datetime, timedelta
+from typing import List, Dict, Any
 
 import pandas as pd
 
@@ -9,8 +10,8 @@ from airflow.providers.trino.hooks.trino import TrinoHook
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 TRINO_CONN_ID = "trino_default"
-RAW_POSTGRES_CONN_ID = "spacex_raw"   # читаем через Trino из RAW
-DWH_POSTGRES_CONN_ID = "spacex_dwh"   # пишем в отдельную БД DWH
+RAW_POSTGRES_CONN_ID = "spacex_raw"
+DWH_POSTGRES_CONN_ID = "spacex_dwh"
 
 default_args = {
     "owner": "airflow",
@@ -22,7 +23,7 @@ with DAG(
         dag_id="trino_to_postgres_launches_enriched",
         description="Read SpaceX snapshots via Trino, enrich and load to DWH Postgres",
         start_date=datetime(2025, 1, 1),
-        schedule="*/2 * * * *",   # каждые 2 минуты
+        schedule="*/2 * * * *",
         catchup=False,
         tags=["trino", "transform", "postgres", "dwh"],
         default_args=default_args,
@@ -30,9 +31,6 @@ with DAG(
 
     @task
     def ensure_target_table() -> None:
-        """
-        Создаём целевую таблицу в БД DWH (spacex_dwh), если её ещё нет.
-        """
         sql = """
         CREATE TABLE IF NOT EXISTS launches_enriched (
             id TEXT PRIMARY KEY,
@@ -51,13 +49,8 @@ with DAG(
         PostgresHook(postgres_conn_id=DWH_POSTGRES_CONN_ID).run(sql)
 
     @task
-    def extract_from_trino() -> str:
-        """
-        Читаем из RAW через Trino и сразу достаём нужные поля из JSON payload.
-        Trino подключён к БД 'spacex' как каталог 'postgresql'.
-        """
+    def extract_from_trino() -> List[Dict[str, Any]]:
         th = TrinoHook(trino_conn_id=TRINO_CONN_ID)
-
         sql = """
         SELECT
           launch_id AS id,
@@ -67,27 +60,19 @@ with DAG(
           json_extract_scalar(payload, '$.launchpad') AS launchpad_id
         FROM postgresql.public.spacex_launch_snapshots
         """
-
         df = th.get_pandas_df(sql)
-
-        tmp_path = "/tmp/launches_trino.csv"
-        df.to_csv(tmp_path, index=False)
-        return tmp_path
+        df["date_utc"] = df["date_utc"].astype(str)
+        return df.to_dict(orient="records")
 
     @task
-    def transform(tmp_path: str) -> str:
-        """
-        Приводим типы, считаем год, формируем success_label и финальный датафрейм.
-        """
-        df = pd.read_csv(tmp_path)
+    def transform(raw_records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not raw_records:
+            return []
 
-        # дата в нормальный формат
+        df = pd.DataFrame(raw_records)
         df["date_utc"] = pd.to_datetime(df["date_utc"], utc=True, errors="coerce")
-
-        # год
         df["year"] = df["date_utc"].dt.year
 
-        # переводим success_raw в нормальный boolean/None
         def parse_success(v):
             if pd.isna(v):
                 return None
@@ -105,7 +90,6 @@ with DAG(
 
         df["success"] = df["success_raw"].apply(parse_success)
 
-        # текстовая метка статуса
         def make_success_label(v):
             if v is True:
                 return "SUCCESS"
@@ -114,11 +98,8 @@ with DAG(
             return "UNKNOWN"
 
         df["success_label"] = df["success"].apply(make_success_label)
-
-        # rocket_name пока не вытаскиваем (можно потом обогатить из отдельной таблицы ракет)
         df["rocket_name"] = None
 
-        # приведение rocket_id / launchpad_id: NaN -> None
         for col in ["rocket_id", "launchpad_id"]:
             if col not in df.columns:
                 df[col] = None
@@ -138,16 +119,13 @@ with DAG(
             ]
         ].drop_duplicates(subset=["id"])
 
-        out_path = "/tmp/launches_enriched.csv"
-        out.to_csv(out_path, index=False)
-        return out_path
+        out["date_utc"] = out["date_utc"].astype(str)
+        return out.to_dict(orient="records")
 
     @task
-    def load_to_postgres(out_path: str) -> None:
-        """
-        Грузим результат в БД spacex_dwh (таблица launches_enriched) с UPSERT по id.
-        """
-        df = pd.read_csv(out_path)
+    def load_to_postgres(records: List[Dict[str, Any]]) -> None:
+        if not records:
+            return
 
         upsert_sql = """
         INSERT INTO launches_enriched
@@ -167,7 +145,6 @@ with DAG(
         conn = hook.get_conn()
         cur = conn.cursor()
 
-        records = df.to_dict("records")
         for rec in records:
             cur.execute(upsert_sql, rec)
 
